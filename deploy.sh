@@ -18,6 +18,24 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 AUTHELIA_CONF="$SCRIPT_DIR/authelia/configuration.yml"
 USERS_DB="$SCRIPT_DIR/authelia/users_database.yml"
 CADDYFILE="$SCRIPT_DIR/caddy/Caddyfile"
+# 手机 PWA 兼容规则（三个入口模式共用）：Edge Android 把已安装 PWA 窗口的启动导航标为
+# Sec-Fetch-Site: cross-site，DSH 请求信任栅栏会在认证前返回 403；且 DSH cookie 为
+# SameSite=Strict，跨站标记导航不携带 cookie，冷启动会反复要求配对。对策：顶层文档导航
+# 删除该标记（API/fetch 等其它请求仍被 DSH 拦截）；launch.html 顶层导航改由 200
+# meta-refresh 跳板承接，使冷启动先落同源页面、cookie 得以携带。注意：本变量以单引号
+# 定义（内含反引号 Caddyfile 字面量），heredoc 里经 $PWA_COMPAT_RULES 展开不会二次求值。
+PWA_COMPAT_RULES='    @pwa_xsdoc {
+        header Sec-Fetch-Site cross-site
+        header Sec-Fetch-Mode navigate
+        header Sec-Fetch-Dest document
+    }
+    header @pwa_xsdoc -Sec-Fetch-Site
+    @pwa_launch {
+        header Sec-Fetch-Dest document
+        header Sec-Fetch-Mode navigate
+        path /dsh-pwa/launch.html
+    }
+    respond @pwa_launch `<!doctype html><html lang=zh-CN><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><meta http-equiv=refresh content="0; url=/"><title>DSH</title><p>正在打开 DSH… <a href=/>继续</a></p>` 200'
 DATA_DIR="$SCRIPT_DIR/data/dsh"
 WORKSPACE_DIR="$SCRIPT_DIR/data/workspace"
 PROXY=""                       # 默认值在参数解析后按探测到的局域网 IP 生成；空值 = 直连
@@ -1657,6 +1675,7 @@ $FRONT_AUTH_CLOSE
 
 http://dsh.$ROOT:$INTERNAL_PORT {
 $FRONT_DSH_OPEN
+$PWA_COMPAT_RULES
     forward_auth 127.0.0.1:9091 {
         uri /api/authz/forward-auth?authelia_url=$AUTH_URL
         copy_headers Remote-User Remote-Groups Remote-Email Remote-Name
@@ -1699,6 +1718,7 @@ https://auth.$ROOT {
 }
 
 https://dsh.$ROOT {
+$PWA_COMPAT_RULES
     forward_auth 127.0.0.1:9091 {
         uri /api/authz/forward-auth?authelia_url=https://auth.$ROOT
         copy_headers Remote-User Remote-Groups Remote-Email Remote-Name
@@ -1733,6 +1753,7 @@ https://auth.$ROOT {
 }
 
 https://dsh.$ROOT {
+$PWA_COMPAT_RULES
     forward_auth 127.0.0.1:9091 {
         uri /api/authz/forward-auth?authelia_url=https://auth.$ROOT
         copy_headers Remote-User Remote-Groups Remote-Email Remote-Name

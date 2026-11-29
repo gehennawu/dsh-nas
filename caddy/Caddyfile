@@ -109,6 +109,21 @@
 # http://dsh.example.com:13080 {
 #     @lucky remote_ip 192.168.123.1
 #     handle @lucky {
+#     # 手机 PWA 兼容规则（deploy.sh 生成的配置经 PWA_COMPAT_RULES 自动包含）：
+#     # Edge Android 应用窗口启动导航被标 Sec-Fetch-Site: cross-site，DSH 栅栏 403；
+#     # DSH cookie 为 SameSite=Strict，跨站标记导航不携带，冷启动反复要求配对。
+#     @pwa_xsdoc {
+#         header Sec-Fetch-Site cross-site
+#         header Sec-Fetch-Mode navigate
+#         header Sec-Fetch-Dest document
+#     }
+#     header @pwa_xsdoc -Sec-Fetch-Site
+#     @pwa_launch {
+#         header Sec-Fetch-Dest document
+#         header Sec-Fetch-Mode navigate
+#         path /dsh-pwa/launch.html
+#     }
+#     respond @pwa_launch `<!doctype html><html lang=zh-CN><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><meta http-equiv=refresh content="0; url=/"><title>DSH</title><p>正在打开 DSH… <a href=/>继续</a></p>` 200
 #         forward_auth 127.0.0.1:9091 {
 #             uri /api/authz/forward-auth?authelia_url=https://auth.example.com
 #             copy_headers Remote-User Remote-Groups Remote-Email Remote-Name

@@ -364,6 +364,20 @@ class DeployCliTests(unittest.TestCase):
         self.assertIn('部署未完成', result.stdout)
         self.assertNotIn('部署完成', result.stdout)
 
+    def test_pwa_compat_rules_embedded_in_all_entry_modes(self):
+        # 手机 PWA 兼容规则必须随三种入口模式一起生成（Edge Android 启动导航
+        # cross-site × DSH SameSite=Strict cookie，缺规则会在重新部署后复发
+        # forbidden/反复配对）；占位模板保留同一段说明。
+        source = (REPO / 'deploy.sh').read_text()
+        self.assertIn("PWA_COMPAT_RULES='", source)
+        self.assertIn('Sec-Fetch-Site cross-site', source)
+        self.assertIn('meta http-equiv=refresh', source)
+        self.assertEqual(source.count('\n$PWA_COMPAT_RULES\n'), 3,
+                         'PWA compatibility rules must be embedded in all three entry-mode templates')
+        template = (REPO / 'caddy' / 'Caddyfile').read_text()
+        self.assertIn('Sec-Fetch-Site cross-site', template)
+        self.assertIn('meta http-equiv=refresh', template)
+
 
 if __name__ == '__main__':
     unittest.main()
