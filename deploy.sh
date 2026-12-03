@@ -35,7 +35,10 @@ PWA_COMPAT_RULES='    @pwa_xsdoc {
         header Sec-Fetch-Mode navigate
         path /dsh-pwa/launch.html
     }
-    respond @pwa_launch `<!doctype html><html lang=zh-CN><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><meta http-equiv=refresh content="0; url=/"><title>DSH</title><p>正在打开 DSH… <a href=/>继续</a></p>` 200'
+    header @pwa_launch Content-Type "text/html; charset=utf-8"
+    header @pwa_launch Cache-Control "no-store"
+    header @pwa_launch Referrer-Policy "no-referrer"
+    respond @pwa_launch `<!doctype html><html lang=zh-CN><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><title>DSH</title><p>正在打开 DSH… <a href=/>继续</a></p><script>location.replace("/")</script><meta http-equiv=refresh content="1; url=/">` 200'
 DATA_DIR="$SCRIPT_DIR/data/dsh"
 WORKSPACE_DIR="$SCRIPT_DIR/data/workspace"
 PROXY=""                       # 默认值在参数解析后按探测到的局域网 IP 生成；空值 = 直连

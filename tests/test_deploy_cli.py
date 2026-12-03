@@ -371,6 +371,9 @@ class DeployCliTests(unittest.TestCase):
         source = (REPO / 'deploy.sh').read_text()
         self.assertIn("PWA_COMPAT_RULES='", source)
         self.assertIn('Sec-Fetch-Site cross-site', source)
+        # respond 默认 text/plain：必须显式设置 text/html，否则浏览器按纯文本
+        # 渲染跳板页，meta refresh/script 均不执行（2026-11-30 实测踩到）。
+        self.assertIn('header @pwa_launch Content-Type "text/html; charset=utf-8"', source)
         self.assertIn('meta http-equiv=refresh', source)
         self.assertEqual(source.count('\n$PWA_COMPAT_RULES\n'), 3,
                          'PWA compatibility rules must be embedded in all three entry-mode templates')
