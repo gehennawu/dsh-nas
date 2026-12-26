@@ -12,6 +12,8 @@ Python 仅用于开发测试，不是生产部署的新依赖。trusted-domain �
 
 `test_header_budget.py` 读取 Compose 模板里 dsh 的 `NODE_OPTIONS`，启动临时 Node 回环 HTTP 服务，以合成请求验证两档插件 URL 及超限拒绝。缺少 Node.js 时跳过，不访问外网或正式端口。
 
+`test_update_script.py` 使用 Git 在临时目录建立本地远端与部署副本，验证快进、配置保护、版本保留与失败恢复，不访问生产仓库或网络。
+
 ## 测试边界与隔离方式
 
 测试执行完整的 `bash deploy.sh ...`，通过退出码和终端结果验证行为，不提取或替换脚本内部函数。

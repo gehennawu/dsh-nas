@@ -72,6 +72,10 @@ services:
     profiles:
       - auth
     network_mode: host        # 只监听 127.0.0.1:9091（见 configuration.yml）
+    # forward_auth 将长插件 URL 放进 X-Forwarded-Uri；先于 DSH 解析请求头。
+    environment:
+      - AUTHELIA_SERVER_BUFFERS_READ=16384
+      - AUTHELIA_SERVER_BUFFERS_WRITE=16384
     volumes:
       # 配置文件和用户库只读；SQLite/通知数据单独覆盖到可写子目录。
       - ./authelia:/config:ro

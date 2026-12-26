@@ -32,6 +32,12 @@ server.listen(0, '127.0.0.1', async () => {
 
 
 class HeaderBudgetTests(unittest.TestCase):
+    def test_forward_auth_buffers_fit_combined_plugin_uri(self):
+        compose = (ROOT / 'docker-compose.yml').read_text()
+        auth = compose.split('\n  authelia:\n', 1)[1].split('\n    volumes:', 1)[0]
+        for side in ('READ', 'WRITE'):
+            self.assertIn(f'      - AUTHELIA_SERVER_BUFFERS_{side}=16384', auth.splitlines())
+
     @unittest.skipUnless(shutil.which('node'), 'Node.js required')
     def test_plugin_urls_fit_but_oversized_headers_still_fail(self):
         compose = (ROOT / 'docker-compose.yml').read_text()

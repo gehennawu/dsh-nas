@@ -171,6 +171,16 @@ docker compose restart dsh
 
 ### 插件组合脚本返回 HTTP 431
 
+先定位拒绝请求的服务。Caddy 的 `forward_auth` 会把完整插件路径写入 `X-Forwarded-Uri`，约 2.8 KB 的路径再加 1.4 KB 头字段即可让默认 4 KiB 的 Authelia 返回 431；此时请求还没到 DSH。Compose 使用 [Authelia 官方环境变量](https://www.authelia.com/configuration/methods/environment/) 将认证读写缓冲区设为 16 KiB，覆盖配置文件中的同名值，不改变登录和访问规则。已更新 DSH 参数的旧部署只需重建认证容器（短暂中断认证，可能需要重新登录）：
+
+```sh
+sudo docker compose --profile auth config -q &&
+sudo docker compose --profile auth up -d --no-deps --no-build --force-recreate authelia
+sudo docker compose --profile auth ps authelia
+```
+
+等待认证服务健康后，从原域名登录并强制刷新，确认两组脚本均为 200。未登录时应进入正常登录流程而不是 431。回退认证缓冲区时还原 Compose 配置并重建同一服务。
+
 DSH 的 `/plugins/??…` 可能接近 2.8 KB。Node HTTP/1 解析时 URL 与头字段共用预算，叠加 Cookie 和转发头可能超过默认 16 KiB。Compose 仅在 `dsh` 服务设置 `NODE_OPTIONS=--max-http-header-size=32768`（32 KiB，容器内继承该变量的 Node 子进程也受影响）。保持回环监听、认证和反代限制不变。已有自定义 `NODE_OPTIONS` 时合并参数，不要覆盖其他选项。
 
 在实际部署目录备份 Compose 配置并确认当前镜像和挂载后，等任务结束再执行（会短暂断开连接，不重建镜像）：
@@ -256,7 +266,7 @@ sudo ./deploy.sh update-script               # 升级本脚本（git 快进拉�
 ./deploy.sh --help                           # 完整帮助（NO_COLOR=1 关闭颜色）
 ```
 
-> **`update-script` 会丢弃未暂存的本地改动。** 该命令在执行 `git checkout -- .` 前不询问、不自动备份，手工修改过的脚本、Compose 文件或 Dockerfile 的未暂存改动将直接丢失，后续快进合并失败亦不恢复。未跟踪文件不受该 checkout 影响，但已暂存的改动可能导致合并失败。Caddyfile 与 Authelia 配置受 `skip-worktree` 保护，`.env` 与 `data/` 位于 `.gitignore`，均不受 checkout 影响。Dockerfile 的版本选择仅在合并成功后写回。手工修改过项目文件时，请先自行备份。
+> **自升级只允许快进。** 保留 Dockerfile 的 DSH 版本、Caddy 和 Authelia 本地文件。其它已跟踪文件如有未暂存修改则停止；普通暂存改动仅在与上游对应条目完全一致时接受。未跟踪文件如与新增路径冲突也会停止。不要同时操作 Git 或部署。旧版脚本首次迁移请先看[升级说明](UPGRADE.md)，不要直接用旧版覆盖本地修改。
 
 ### 代理怎么填
 

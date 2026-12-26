@@ -36,14 +36,25 @@ git clone https://github.com/gehennawu/dsh-nas.git /path/to/dsh-nas
 sudo ./deploy.sh update-script
 ```
 
-`update-script` 内部自动完成：保护 `caddy/Caddyfile`、`authelia/*.yml`（skip-worktree，幂等）→ 快进拉取远端 main → 保留 Dockerfile 锁定的 dsh 版本选择。**只手动替换 deploy.sh 也可以**（脚本会把整个包按远端更新，受保护配置不受影响）；但 NAS 上的项目目录必须是用 `git clone` 部署的（有 `.git`）。脚本版本过旧（无 `update-script` 命令）时，手动执行一次 `git pull`，之后就能用自升级。
+新版 `update-script` 仅适用于 Git 克隆目录。先确认 `origin` 是可信仓库，备份本地配置和版本锁；不要同时部署、编辑或执行其他 Git 操作。更新不会重启容器。
 
-要点：
+**首次从会执行 `git checkout -- .` 的旧版迁移**：不要先覆盖现有脚本。在项目根目录用下面的方式取出已审核的新脚本临时运行（先核对提交号，确保脚本来自可信上游）：
 
-- `.env`、`data/`、`caddy/data/`、`authelia/data/` 本来就在 `.gitignore`（未跟踪），`git pull` 碰不到；
-- `update-script` 保护的「向导/部署生成、每台 NAS 都不同的本地配置」——Caddyfile 与 Authelia 域名/密码等永久归你所有；
-- Dockerfile 由 `deploy.sh` 管理（每次部署写回你选的 dsh 版本）。若未来 `git pull` 提示 Dockerfile 本地冲突，先接受上游版本再重跑升级（会自动写回所选版本）：
-  `git checkout -- Dockerfile && sudo ./deploy.sh --upgrade`
+```sh
+git fetch origin main && git log -1 --oneline FETCH_HEAD
+# 核对无误后执行
+(
+  set -e
+  runner=$(mktemp ./.update-script.XXXXXXXX)
+  trap 'rm -f -- "$runner"' EXIT
+  git show FETCH_HEAD:deploy.sh > "$runner"
+  sudo bash "$runner" update-script
+)
+```
+
+- 仅快进当前分支到 `origin/main`。普通文件的未暂存修改、与上游不同的暂存修改、未跟踪路径冲突或分叉都会阻止更新。先检查 `git status --short` 和 `git diff --cached --stat`，备份并手动处理差异，不要直接重置版本锁。
+- Caddyfile 和两份 Authelia 配置只更新 Git 索引并设置 `skip-worktree`，不会把占位模板写入正在使用的配置。配置本身有暂存修改时停止。Dockerfile 只允许本地版本值不同，模板更新前先填回本地版本。
+- 应用后先校验 Git 树，再更新分支指针。失败时尝试撤回普通文件补丁并恢复版本锁及索引；出现恢复目录提示时请保留该目录、核对状态。断电、磁盘故障等不能保证自动恢复，仍需独立备份。
 
 ```sh
 # 可选：调整会话 cookie 有效期（正整数天；空 = dsh 默认 30 天）

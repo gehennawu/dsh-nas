@@ -191,8 +191,7 @@ usage() {
   echo "  ./deploy.sh update-script"
   echo "                      升级本脚本（git 拉取远端 main，只允许快进；自动保护 Caddyfile/"
   echo "                      Authelia 配置与 Dockerfile 版本选择，不触碰 .env 与 data/）"
-  echo "                      注意：更新前会自动丢弃未受保护的已跟踪文件的未暂存修改，不询问、不自动备份；"
-  echo "                      后续合并失败也不会恢复已丢弃的修改。手工改过脚本/包文件时，请先自行备份。"
+  echo "                      如有未保护的本地修改或暂存内容与上游不一致，停止更新。"
   echo ""
   echo "交互构建前会询问要安装的 dsh 版本：Dockerfile 锁定版（默认）/ npm latest"
   echo "正式版 / npm next 预览版 / npm alpha 预览版，选择后写入 Dockerfile；--skip-build 不构建不询问，"
@@ -233,53 +232,86 @@ if [ "${1:-}" = "update-script" ]; then
   command -v git >/dev/null 2>&1 || { echo "错误: 未找到 git 命令（NAS 缺 git？）"; exit 1; }
   cd "$SCRIPT_DIR" || exit 1
 
-  # 1) 保护向导/部署生成的本地配置（幂等；.env 与 data/ 本来就在 .gitignore）
-  git update-index --skip-worktree \
-    caddy/Caddyfile authelia/configuration.yml authelia/users_database.yml 2>/dev/null || true
-
-  # 2) 记录 Dockerfile 当前锁定的 dsh 版本（deploy.sh 部署时写入），拉取后写回
-  saved_version=$(sed -n 's/^ARG DSH_VERSION=//p' Dockerfile | head -n 1)
-
-  # 3) 拉取远端 main，只允许快进合并
-  if ! git fetch origin main >/dev/null 2>&1; then
-    echo "错误: git fetch 失败（网络/代理问题？）。可手动执行:"
-    echo "  cd $SCRIPT_DIR && git pull"
-    exit 1
-  fi
-  local_sha=$(git rev-parse HEAD)
-  remote_sha=$(git rev-parse FETCH_HEAD)
-  if [ "$local_sha" = "$remote_sha" ]; then
-    echo "脚本已是最新（$(git rev-parse --short HEAD)），无需更新"
+  # 该分支整体先由 bash 解析完成，再更新磁盘上的 deploy.sh。
+  set -e
+  update_fail() { echo "错误: $*" >&2; exit 1; }
+  exec 8>>.git/dsh-update.lock
+  flock -n 8 || update_fail '已有脚本更新正在执行'
+  for state in MERGE_HEAD CHERRY_PICK_HEAD REVERT_HEAD rebase-merge rebase-apply index.lock; do
+    [ ! -e ".git/$state" ] || update_fail "请先完成 Git 操作：$state"
+  done
+  git symbolic-ref -q HEAD >/dev/null || update_fail '请切回部署分支后再更新'
+  git fetch origin main || update_fail '拉取 origin/main 失败，未更新本地文件'
+  old=$(git rev-parse HEAD)
+  new=$(git rev-parse 'FETCH_HEAD^{commit}')
+  if [ "$old" = "$new" ]; then
+    echo "脚本已是最新（${old:0:8}），无需更新"
     exit 0
   fi
-  echo "本地: $(git rev-parse --short "$local_sha") -> 远端: $(git rev-parse --short "$remote_sha")"
-  # 包文件本地改动（如手动替换的 deploy.sh、deploy.sh 写入的 Dockerfile 版本）按远端覆盖；
-  # 受保护配置（Caddyfile/Authelia）已 skip-worktree，git checkout 不会触碰；
-  # .env 与 data/ 未被跟踪，天然安全。先列出将被回滚的改动再执行。
-  if [ -n "$(git status --porcelain)" ]; then
-    echo "${C_Y}注意：以下为当前 Git 状态；未受保护的已跟踪文件的未暂存修改将被自动丢弃。${C_0}"
-    echo "  不会询问确认，也不会自动备份；后续合并失败也不会恢复已丢弃的修改。"
-    echo "  未跟踪文件不会被此 checkout 删除；已暂存修改可能使后续合并失败。"
-    echo "  Caddyfile/Authelia 沿用现有 skip-worktree 保护（不等于备份）；.env/data 沿用未跟踪约定。"
-    echo "  Dockerfile 版本选择仅在合并成功后尝试写回；其它 Dockerfile 未暂存修改不保留。"
-    git status --porcelain | sed 's/^/  /'
-    git checkout -- . 2>/dev/null || true
+  git merge-base --is-ancestor "$old" "$new" || update_fail '无法快进，请先检查分叉或浅克隆历史'
+  echo "本地: ${old:0:8} -> 远端: ${new:0:8}"
+  protected=(caddy/Caddyfile authelia/configuration.yml authelia/users_database.yml)
+  exclude=()
+  for file in "${protected[@]}" Dockerfile; do
+    [ -f "$file" ] && [ ! -L "$file" ] && [[ $(git ls-tree "$new" -- "$file") == '100644 blob '* ]] ||
+      update_fail "本地或远端缺少普通配置文件：$file"
+    exclude+=(":(exclude)$file")
+  done
+  git diff --quiet -- . "${exclude[@]}" || update_fail '存在未暂存修改，请先备份并处理（git diff --stat）'
+  git diff --cached --quiet "$old" -- Dockerfile "${protected[@]}" || update_fail '配置或版本锁有暂存修改，请先检查'
+  # 已暂存的补丁仅在对应条目与上游完全一致时接收，绝不清空本地修改。
+  staged=$(git write-tree)
+  tmp=$(mktemp -d .git/dsh-update.XXXXXXXX)
+  applied=0
+  cleanup_update() {
+    local rc=$?
+    trap - EXIT INT TERM HUP
+    if [ "$rc" != 0 ] && [ "$(git rev-parse HEAD)" = "$old" ] && [ "$applied" = 1 ]; then
+      echo "更新失败，正在还原；恢复副本保留在 $tmp" >&2
+      if [ -s "$tmp/package.patch" ] && git apply -R --check --whitespace=nowarn "$tmp/package.patch" 2>/dev/null; then
+        git apply -R --whitespace=nowarn "$tmp/package.patch" || echo '请检查工作区差异' >&2
+      fi
+      cp -p "$tmp/Dockerfile" Dockerfile || echo '请从恢复副本还原 Dockerfile' >&2
+      cp -p "$tmp/index" .git/index || echo '请从恢复副本还原索引' >&2
+    else
+      case "$tmp" in .git/dsh-update.????????) rm -r -- "$tmp" ;; esac
+    fi
+  }
+  trap cleanup_update EXIT
+  trap 'exit 130' INT TERM HUP
+  git diff --cached --no-renames --name-only -z "$old" > "$tmp/staged"
+  while IFS= read -r -d '' file; do
+    git --literal-pathspecs diff --cached --quiet "$new" -- "$file" || update_fail "暂存修改与上游不一致：$file"
+  done < "$tmp/staged"
+  git diff --quiet "$old" "$new" -- .env data authelia/data caddy/data caddy/config || update_fail '上游涉及运行数据，拒绝自动更新'
+  # 先生成已经嵌入本机版本的完整新 Dockerfile，绝不把上游默认版本写到部署路径。
+  pin=$(sed -n 's/^ARG DSH_VERSION=//p' Dockerfile)
+  [[ $pin =~ ^[0-9]+\.[0-9]+\.[0-9]+[a-zA-Z0-9.+-]*$ ]] || update_fail '无法识别 Dockerfile 版本锁'
+  for rev in "$old" "$new"; do
+    git show "$rev:Dockerfile" > "$tmp/template"
+    [ "$(grep -c '^ARG DSH_VERSION=' "$tmp/template")" = 1 ] || update_fail '上游 Dockerfile 版本声明已变更'
+    sed "s/^ARG DSH_VERSION=.*/ARG DSH_VERSION=$pin/" "$tmp/template" > "$tmp/pinned"
+    if [ "$rev" = "$old" ]; then
+      cmp -s Dockerfile "$tmp/pinned" || update_fail 'Dockerfile 除版本号外还有本地修改'
+    fi
+  done
+  git diff --src-prefix=a/ --dst-prefix=b/ --binary --no-renames --no-ext-diff --no-textconv "$staged" "$new" -- . "${exclude[@]}" > "$tmp/package.patch"
+  cp -p Dockerfile "$tmp/Dockerfile"
+  cp -p .git/index "$tmp/index"
+  if [ -s "$tmp/package.patch" ]; then
+    git apply --index --check --whitespace=nowarn "$tmp/package.patch" || update_fail '本地路径冲突，请先备份并处理'
   fi
-  if ! git merge --ff-only FETCH_HEAD >/dev/null 2>&1; then
-    echo "错误: 快进合并失败（可能是分支分叉、本地改动冲突或配置保护冲突）。请先检查 git status。"
-    echo "注意：若前面执行过 checkout，已丢弃的未暂存修改不会自动恢复，Dockerfile 版本也尚未写回。"
-    echo "  确认原因并备份后，再决定是否手动执行: cd $SCRIPT_DIR && git pull --rebase"
-    exit 1
+  applied=1
+  if [ -s "$tmp/package.patch" ]; then git apply --index --whitespace=nowarn "$tmp/package.patch"; fi
+  git reset -q "$new" -- Dockerfile "${protected[@]}"
+  git update-index --skip-worktree "${protected[@]}"
+  [ "$(git write-tree)" = "$(git rev-parse "$new^{tree}")" ] || update_fail '暂存树校验失败'
+  if ! cmp -s Dockerfile "$tmp/pinned"; then
+    chmod --reference=Dockerfile "$tmp/pinned"
+    mv -f -- "$tmp/pinned" Dockerfile
   fi
-
-  # 4) 写回 dsh 版本选择（若上游仍保留该行）
-  if [ -n "$saved_version" ] && grep -q '^ARG DSH_VERSION=' Dockerfile; then
-    sed -i "s/^ARG DSH_VERSION=.*/ARG DSH_VERSION=$saved_version/" Dockerfile
-    echo "已保留 Dockerfile 锁定的 dsh 版本: $saved_version"
-  fi
-  echo "脚本已更新: $(git rev-parse --short HEAD)"
-  echo "接下来: sudo $0 --upgrade [--cookie-max-age DAYS] 完成部署升级"
-  echo "如需直接跟随 npm alpha 预览通道：sudo $0 --alpha"
+  git update-ref -m 'update-script: fast-forward origin/main' HEAD "$new" "$old"
+  echo "脚本已更新：${new:0:8}；保留 DSH $pin 和本地认证配置，未重启服务。"
   exit 0
 fi
 
