@@ -10,6 +10,8 @@ PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests -v
 
 Python 仅用于开发测试，不是生产部署的新依赖。trusted-domain 补丁测试还需要 Node.js；缺少 Node.js 时会明确跳过。
 
+`test_header_budget.py` 读取 Compose 模板里 dsh 的 `NODE_OPTIONS`，启动临时 Node 回环 HTTP 服务，以合成请求验证两档插件 URL 及超限拒绝。缺少 Node.js 时跳过，不访问外网或正式端口。
+
 ## 测试边界与隔离方式
 
 测试执行完整的 `bash deploy.sh ...`，通过退出码和终端结果验证行为，不提取或替换脚本内部函数。

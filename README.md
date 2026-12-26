@@ -169,7 +169,21 @@ docker compose restart dsh
 
 修改域名、入口模式或密码：重新执行 `./deploy.sh --setup`。
 
-升级相关行为：
+### 插件组合脚本返回 HTTP 431
+
+DSH 的 `/plugins/??…` 可能接近 2.8 KB。Node HTTP/1 解析时 URL 与头字段共用预算，叠加 Cookie 和转发头可能超过默认 16 KiB。Compose 仅在 `dsh` 服务设置 `NODE_OPTIONS=--max-http-header-size=32768`（32 KiB，容器内继承该变量的 Node 子进程也受影响）。保持回环监听、认证和反代限制不变。已有自定义 `NODE_OPTIONS` 时合并参数，不要覆盖其他选项。
+
+在实际部署目录备份 Compose 配置并确认当前镜像和挂载后，等任务结束再执行（会短暂断开连接，不重建镜像）：
+
+```sh
+sudo docker compose config -q
+sudo docker compose up -d --no-deps --no-build --force-recreate dsh
+sudo docker exec dsh node -p 'require("node:http").maxHeaderSize'
+```
+
+预期输出 `32768`。仅 `restart` 不会更新环境变量。登录后禁用浏览器缓存刷新，检查网络面板中两组脚本均返回 200。若仍有 431，核查前置代理限制、重复 Cookie 和转发头的字节数，不要分享凭据或无限调高上限。回退时恢复原配置并再次执行上面的容器重建命令。
+
+### 升级相关行为
 
 - 需要 root 权限。事务快照与升级锁位于 root-only 的 `/var/lib/dsh-nas-upgrade`，使用 `flock` 防并发，版本文件原子替换。
 - 升级跳过配置向导，但仍询问一次反代域名 patch。版本选择发生在快照之后，回滚时旧版本号一并恢复。
